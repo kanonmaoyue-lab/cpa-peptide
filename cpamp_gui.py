@@ -615,6 +615,12 @@ class App:
         self.rank_btn = ttk.Button(bar, text="排序指导", command=self._rank,
                                    state="disabled")
         self.rank_btn.pack(side="left", padx=(8, 0))
+        self.export_btn = ttk.Button(bar, text="导出结果", width=10,
+                                     command=self._export, state="disabled")
+        self.export_btn.pack(side="left", padx=(8, 0))
+        self.copy_btn = ttk.Button(bar, text="复制表格", width=10,
+                                   command=self._copy_table, state="disabled")
+        self.copy_btn.pack(side="left", padx=(6, 0))
         self.info = tk.Label(bar, text="就绪", bg=BG, fg=INK2,
                              font=(FONT_CJK, 10))
         self.info.pack(side="left", padx=12)
@@ -675,8 +681,12 @@ class App:
             self.tree.delete(i)
         self.state["rows"] = None
         self.state["result"] = None
+        self.state["raw"] = None
+        self.state["ranked"] = None
         try:
             self.rank_btn.config(state="disabled", text="排序指导")
+            self.export_btn.config(state="disabled")
+            self.copy_btn.config(state="disabled")
             self.rank_tip.pack_forget()
         except Exception:
             pass
@@ -762,6 +772,8 @@ class App:
                             bundle=self.state["model"])
                 c2 = to_compact(r)
                 self.state["result"] = r
+                self.state["raw"] = r
+                self.state["ranked"] = None
                 self.state["rows"] = r
                 self.root.after(0, lambda: self._fill(c2))
             except Exception:
@@ -788,6 +800,11 @@ class App:
             self.tree.insert("", "end", iid=str(i), values=vals)
         self.info.config(text=f"完成 {len(c2)} 条")
         self.rank_btn.config(state="normal")
+        try:
+            self.export_btn.config(state="normal")
+            self.copy_btn.config(state="normal")
+        except Exception:
+            pass
 
     def _rank(self):
         """按预测活性排序，给出合成优先级与富集证据（论文前瞻口径）。"""
@@ -800,7 +817,11 @@ class App:
             messagebox.showinfo("提示", "请先点「开始预测」")
             return
         try:
-            ranked, summary = rank_by_activity(self.state["result"], top=0.10)
+            base = self.state.get("raw")
+            if base is None:
+                base = self.state["result"]
+            ranked, summary = rank_by_activity(base, top=0.10)
+            self.state["ranked"] = ranked
             self.state["result"] = ranked
             self.state["rows"] = ranked          # 与表格行序保持一致
             self._fill(to_ranked_compact(ranked, to_compact))
@@ -829,6 +850,102 @@ class App:
             self.info.config(text=f"已排序 · 优先 {k}/{n}")
         except Exception:
             messagebox.showerror("排序失败", traceback.format_exc()[-700:])
+
+
+    # ── 导出与复制 ────────────────────────────────────────────
+    @staticmethod
+    def _clean_frame(df):
+        """NaN 写成空、浮点保留 4 位，便于在 Excel 里直接看。"""
+        out = df.copy()
+        for c in out.columns:
+            if pd.api.types.is_float_dtype(out[c]):
+                out[c] = pd.to_numeric(out[c], errors="coerce").round(4)
+        return out.where(pd.notna(out), None)
+
+    def _save_xlsx(self, path, raw, ranked):
+        from openpyxl import Workbook
+        from openpyxl.utils.dataframe import dataframe_to_rows
+
+        wb = Workbook()
+        ws = wb.active
+        ws.title = "默认顺序"
+        for row in dataframe_to_rows(self._clean_frame(raw), index=False,
+                                     header=True):
+            ws.append(row)
+        if ranked is not None:
+            ws2 = wb.create_sheet("排序后顺序")
+            for row in dataframe_to_rows(self._clean_frame(ranked),
+                                         index=False, header=True):
+                ws2.append(row)
+        for sh in wb.worksheets:
+            sh.freeze_panes = "A2"
+            for col in sh.columns:
+                w = max((len(str(c.value)) if c.value is not None else 0)
+                        for c in col)
+                sh.column_dimensions[col[0].column_letter].width = \
+                    min(max(10, w + 2), 42)
+        wb.save(path)
+
+    def _export(self):
+        """导出：Excel 两个工作表；CSV 则按顺序各写一个文件。"""
+        from tkinter import filedialog, messagebox
+
+        raw = self.state.get("raw")
+        ranked = self.state.get("ranked")
+        if raw is None:
+            messagebox.showinfo("提示", "请先点「开始预测」")
+            return
+        ts = time.strftime("%Y%m%d_%H%M%S")
+        path = filedialog.asksaveasfilename(
+            title="导出预测结果", defaultextension=".xlsx",
+            initialfile=f"预测结果_{ts}.xlsx",
+            filetypes=[("Excel 工作簿", "*.xlsx"), ("CSV 文件", "*.csv")])
+        if not path:
+            return
+        p = Path(path)
+        try:
+            if p.suffix.lower() == ".csv":
+                raw.to_csv(p, index=False, encoding="utf-8-sig")
+                msg = f"默认顺序：{p.name}（{len(raw)} 条）"
+                if ranked is not None:
+                    p2 = p.with_name(p.stem + "_排序后" + p.suffix)
+                    ranked.to_csv(p2, index=False, encoding="utf-8-sig")
+                    msg += f"\n排序后顺序：{p2.name}（{len(ranked)} 条）"
+                self.info.config(text="已导出 CSV")
+                messagebox.showinfo("导出完成", msg)
+                return
+
+            self._save_xlsx(p, raw, ranked)
+            if ranked is None:
+                body = (f"{p.name}\n\n当前只有「默认顺序」工作表"
+                        f"（{len(raw)} 条）。\n如需排序后顺序，"
+                        "请先点「排序指导」再导出。")
+            else:
+                body = (f"{p.name}\n\n工作簿含两个工作表：\n"
+                        f"· 默认顺序：{len(raw)} 条（预测时的原始顺序）\n"
+                        f"· 排序后顺序：{len(ranked)} 条（按预测活性升序，"
+                        "含「优先级」「建议」）")
+            self.info.config(text="已导出 Excel")
+            messagebox.showinfo("导出完成", body)
+        except PermissionError:
+            messagebox.showerror(
+                "导出失败", f"文件被占用，无法写入：\n{p}\n\n请关闭该文件后重试。")
+        except Exception:
+            messagebox.showerror("导出失败", traceback.format_exc()[-600:])
+
+    def _copy_table(self):
+        """把当前表格按制表符复制到剪贴板，可直接粘进 Excel。"""
+        items = self.tree.get_children()
+        if not items:
+            return
+        lines = ["\t".join(self.cols)]
+        for i in items:
+            vals = self.tree.item(i, "values")
+            lines.append("\t".join("" if v is None else str(v) for v in vals))
+        self.root.clipboard_clear()
+        self.root.clipboard_append("\n".join(lines))
+        self.root.update()
+        self.info.config(text=f"已复制 {len(items)} 行到剪贴板")
 
     def _detail(self, _e=None):
         sel = self.tree.selection()
