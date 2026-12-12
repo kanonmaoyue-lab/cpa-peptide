@@ -14,3 +14,4 @@ rdkit>=2023.9
 # 界面用 tkinter（Windows 版 Python 自带，无需 pip 安装）
 # 素材生成脚本需要（仅开发时）：
 # pillow>=10.0
+openpyxl>=3.1          # 界面「导出结果」写 Excel 用
