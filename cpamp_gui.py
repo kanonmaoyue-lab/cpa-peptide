@@ -4,7 +4,7 @@
     · 首页三大功能用**渐变按钮**区分（蓝=预测 / 橙=标注学习 / 绿=诊断偏差）
     · 背景很浅的蓝（#F2F7FC），卡片纯白
     · 每个功能独立成页，左上角可返回；每页都有「清空」
-    · 菌株输入支持**输入前缀筛选**（下拉里是训练集的 155 株）
+    · 菌株输入支持**物种筛选和名称子串检索**（下拉里是训练集的 155 株）
     · 顶部「帮助」打开使用教程（何时该做标注学习 / 诊断）
 """
 from __future__ import annotations
@@ -17,6 +17,7 @@ import traceback
 from pathlib import Path
 
 import pandas as pd
+from prediction_table import FIELDS, read_rows, prepare, ranked_table, display
 
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
@@ -52,13 +53,13 @@ HELP_SEGS = [
     ("gap", ""),
     ("body", "输入环肽结构，同时给出两个通道的预测："),
     ("item", "· 定量：预测 MIC（µM）+ 90% 预测区间 + 信赖等级"),
-    ("item", "· 定性：5 类活性概率 + 综合判定（阳性 / 阴性）"),
+    ("item", "· 定性：勾选辅助信息可查五类概率，均未针对指定菌株"),
     ("gap", ""),
 
     ("h1", "一、预测（最常用）"),
     ("body", "1. 粘贴或导入含 SMILES 的表格"),
-    ("body", "2. 填写测定条件（菌株 / 接种规格 / 培养基 / 环化类型），都可不填"),
-    ("body", "3. 点「开始预测」"),
+    ("body", "2. 统一模式对整批指定条件；文件模式使用逐行条件，缺失不填补。"),
+    ("body", "3. 预览并确认实际条件。点「按 MIC 排序」在相同条件内排名。"),
     ("gap", ""),
     ("warn", "⚠ 影响最大的是「环化类型」：不填会按「训练集未见过」处理，"),
     ("warn", "   预测向训练均值收缩（×0.51），数值偏保守。能填就填。"),
@@ -104,10 +105,9 @@ HELP_SEGS = [
     ("body", "括号内为条件：预测（随时）→ 诊断（有实测值时）→ 标注学习（偏差大或遇新类型时）"),
     ("gap", ""),
 
-    ("h1", "五、怎么读「判定」"),
-    ("body", "规则：每个目标用「校准阳性率 ≥ 0.5」判阳；且"),
-    ("item", "总抗菌 = 抗细菌 ∪ 革兰阳性 ∪ 革兰阴性（生物学约束）"),
-    ("body", "输出示例：阳性：总抗菌、革兰阳性、革兰阴性    或    阴性"),
+    ("h1", "五、怎么看排名和辅助信息"),
+    ("body", "同一菌株、环化类型、接种组和培养基内按 MIC 升序排名。同值并列，缺值不排名。"),
+    ("body", "辅助通道描述广义活性，导出中的综合判定不能用来否决特定菌株的定量结果。"),
     ("gap", ""),
 
     ("h1", "六、怎么读「信赖等级」"),
@@ -156,8 +156,8 @@ class App:
         from tkinter import ttk
         self.tk, self.ttk, self.root = tk, ttk, root
         root.title("环肽双通道预测")
-        root.geometry("1240x895")
-        root.resizable(False, False)
+        root.geometry(f"{min(1240,root.winfo_screenwidth()-30)}x{min(895,root.winfo_screenheight()-90)}")
+        root.minsize(960, 610)
         root.configure(bg=BG)
         try:
             root.iconphoto(True, tk.PhotoImage(
@@ -208,7 +208,7 @@ class App:
         self._page_predict()
         self._page_learn()
         self._page_diag()
-        self.show("home")
+        self.show("predict")
 
     # ══════════════════ 顶栏 ══════════════════
     def _topbar(self):
@@ -232,19 +232,17 @@ class App:
         tx.pack(side="left", padx=12)
         tk.Label(tx, text="环肽双通道预测", bg=CARD, fg=INK,
                  font=("微软雅黑", 18, "bold")).pack(anchor="w")
-        tk.Label(tx, text="定量 MIC + 定性活性 · 可标注学习",
+        tk.Label(tx, text="菌株 MIC 预测  /  条件分组排序",
                  bg=CARD, fg=INK2, font=(FONT_CJK, 10)).pack(anchor="w")
 
         right = tk.Frame(bar, bg=CARD)
         right.pack(side="right", padx=18)
-        self.model_lbl_top = tk.Label(
-            right, text=f"当前模型：{self.state['model'].name}",
-            bg=CARD, fg=INK2, font=(FONT_CJK, 10))
-        self.model_lbl_top.pack(side="right", padx=(12, 0))
+
         ttk.Button(right, text="?  帮助", width=10,
                    command=self._help).pack(side="right")
-        self.model_box = ttk.Combobox(right, state="readonly", width=38)
+        self.model_box = ttk.Combobox(right, state="readonly", width=42)
         self.model_box.pack(side="right", padx=(0, 6))
+        tk.Label(right, text="当前模型", bg=CARD, fg=INK2).pack(side="right", padx=6)
         self.model_box.bind("<<ComboboxSelected>>", self._on_model_pick)
         self._refresh_model_box()
 
@@ -260,6 +258,8 @@ class App:
         for q in pk:
             if q.name == "final_bundle.pkl":
                 tag = "基础模型"
+            elif q.name == "finetuned_bundle.pkl":
+                tag = "重训模型"
             else:
                 try:
                     tag = time.strftime("%m-%d %H:%M",
@@ -299,6 +299,8 @@ class App:
             pass
         for k, p in getattr(self, "_model_map", []):
             if k == sel:
+                if self.state.get("raw") is not None:
+                    self._reset_results()
                 self.state["model"] = p
                 remember_bundle(None if p.name == "final_bundle.pkl" else p)
                 break
@@ -520,347 +522,319 @@ class App:
                    command=clear_cmd).pack(side="right")
 
     # ══════════════════ 预测页 ══════════════════
+
     def _page_predict(self):
         tk, ttk = self.tk, self.ttk
-        P = tk.Frame(self.body, bg=BG)
-        self.pages["predict"] = P
-        self._back_row(P, lambda: self._clear_predict())
-
-        # ① 样例（独立卡片，不可选中/编辑）
-        wrap, card = self._card(P, "① 输入格式示例（只读，不可编辑）")
-        wrap.pack(fill="x", padx=16, pady=4)
-        samp = tk.Text(card, height=3, wrap="none", font=("Consolas", 9),
-                       bg="#F7FAFE", fg=INK2, bd=0, padx=10, pady=8,
-                       cursor="arrow", takefocus=0)
-        samp.pack(fill="x", padx=10, pady=(0, 10))
-        samp.insert("1.0", SAMPLE)
-        samp.config(state="disabled")
-        # 禁用选中
-        samp.bind("<Button-1>", lambda e: "break")
-        samp.bind("<B1-Motion>", lambda e: "break")
-        samp.bind("<Control-c>", lambda e: "break")
-
-        # ② 输入
-        wrap2, card2 = self._card(P, "② 输入数据")
-        wrap2.pack(fill="x", padx=16, pady=4)
-        tb = tk.Frame(card2, bg=CARD)
-        tb.pack(fill="x", padx=10, pady=(0, 6))
-        ttk.Button(tb, text="导入文件…",
-                   command=lambda: self._import(txt)).pack(side="left")
-        tk.Label(tb, text="或直接粘贴到下方（每行 ID,SMILES[,序列]）",
-                  bg=CARD, fg=INK2,
-                  font=(FONT_CJK, 10)).pack(side="left", padx=8)
-        txt = tk.Text(card2, height=3, wrap="none", font=("Consolas", 9),
-                      bg="#FBFDFF", fg=INK, bd=1, relief="solid")
-        txt.pack(fill="x", padx=10, pady=(0, 10))
-
-        # ③ 测定条件
-        wrap3, card3 = self._card(
-            P, "③ 测定条件（可选；填得越全，区间越窄、等级越高）")
-        wrap3.pack(fill="x", padx=16, pady=4)
-        g = tk.Frame(card3, bg=CARD)
-        g.pack(fill="x", padx=10, pady=(0, 10))
-
-        tk.Label(g, text="菌株", bg=CARD, fg=INK,
-                 font=(FONT_CJK, 10)).grid(row=0, column=0,
-                                                   sticky="w", pady=4)
-        _def = getattr(self, "_strain_raw", {}).get(
-            "Escherichia coli K-12", "Escherichia coli K-12")
-        self.strain_var = tk.StringVar(value=_def)
-        cb = ttk.Combobox(g, textvariable=self.strain_var, width=52,
-                          values=self._strain_opts)
-        cb.grid(row=0, column=1, sticky="w", padx=(6, 6))
-        tk.Label(g, text="输入前几个字母可筛选", bg=CARD, fg=INK2,
-                 font=(FONT_CJK, 9)).grid(row=0, column=2, sticky="w")
-
-        def _filter(_e=None):
-            typed = self.strain_var.get().strip().lower()
-            hit = [x for x in self._strain_opts
-                   if x.lower().startswith(typed)]
-            cb["values"] = hit if (typed and hit) else self._strain_opts
-        cb.bind("<KeyRelease>", _filter)
-
-        tk.Label(g, text="接种规格", bg=CARD, fg=INK,
-                 font=(FONT_CJK, 10)).grid(row=1, column=0,
-                                                   sticky="w", pady=4)
-        self.cfu_var = tk.StringVar(value=CFU_OPTS[3])
-        ttk.Combobox(g, textvariable=self.cfu_var, width=22, state="readonly",
-                     values=CFU_OPTS).grid(row=1, column=1, sticky="w",
-                                           padx=(6, 6))
-
-        tk.Label(g, text="培养基", bg=CARD, fg=INK,
-                 font=(FONT_CJK, 10)).grid(row=2, column=0,
-                                                   sticky="w", pady=4)
-        self.med_var = tk.StringVar(value="MHB")
-        ttk.Combobox(g, textvariable=self.med_var, width=22, state="readonly",
-                     values=MED_OPTS).grid(row=2, column=1, sticky="w",
-                                           padx=(6, 6))
-
-        tk.Label(g, text="环化类型", bg=CARD, fg=INK,
-                 font=(FONT_CJK, 10)).grid(row=3, column=0,
-                                                   sticky="w", pady=4)
+        P = self.pages["predict"] = tk.Frame(self.body, bg=BG)
+        style = ttk.Style()
+        style.configure("Mic.Treeview", rowheight=31, font=(FONT_CJK, 10),
+                        foreground=INK, background=CARD, fieldbackground=CARD)
+        style.configure("Mic.Treeview.Heading", font=(FONT_CJK, 9, "bold"))
+        style.map("Mic.Treeview", background=[("selected", "#116B72")],
+                  foreground=[("selected", "white")])
+        def row(parent, color=BG):
+            f = tk.Frame(parent, bg=color)
+            f.pack(fill="x", padx=16, pady=5)
+            return f
+        def action(parent, label, command, color="#106C70"):
+            b = tk.Button(parent, text=label, command=command, bg=color, fg="white",
+                          activebackground="#125263", activeforeground="white",
+                          font=(FONT_CJK, 10, "bold"), relief="flat", cursor="hand2",
+                          padx=16, pady=5, disabledforeground="#A4B7C6")
+            b.pack(side="left", padx=(0, 8))
+            return b
+        nav = row(P)
+        ttk.Button(nav, text="‹  首页", command=lambda: self.show("home")).pack(side="left")
+        tk.Label(nav, text="  MIC 预测与排序", bg=BG, fg=INK,
+                 font=(FONT_CJK, 14, "bold")).pack(side="left")
+        ttk.Button(nav, text="清空", command=self._clear_predict).pack(side="right")
+        ttk.Button(nav, text="导入 CSV / Excel", command=self._import).pack(side="right", padx=8)
+        card = tk.Frame(P, bg=CARD, highlightthickness=1, highlightbackground=LINE)
+        card.pack(fill="x", padx=16, pady=3)
+        tabs = row(card, CARD)
+        self.source = tk.StringVar(value="统一指定预测条件")
+        self.tabs = []
+        for name in ("统一指定预测条件", "使用文件中的条件"):
+            self.tabs.append(action(tabs, name, lambda k=name: self._mode(k)))
+        self.hint = tk.Label(tabs, bg=CARD, fg=INK2, font=(FONT_CJK, 9))
+        self.hint.pack(side="left")
+        self.p_txt = tk.Text(card, height=3, wrap="none", font=("Consolas", 10),
+                             relief="flat", bg="#F1F6FA", fg=INK, padx=10, pady=6, undo=True)
+        xbar = ttk.Scrollbar(card, orient="horizontal", command=self.p_txt.xview)
+        self.p_txt.configure(xscrollcommand=xbar.set)
+        self.p_txt.pack(fill="x", padx=16, pady=(4,0))
+        xbar.pack(fill="x", padx=16, pady=(0,4))
+        self.controls = g = tk.Frame(card, bg=CARD)
+        self.strain_var = tk.StringVar(value=self._strain_raw.get("Escherichia coli K-12", ""))
         self.type_var = tk.StringVar(value="（未提供）")
-        ttk.Combobox(g, textvariable=self.type_var, width=22, state="readonly",
-                     values=["（未提供）"] + self.cyc).grid(
-            row=3, column=1, sticky="w", padx=(6, 6))
-        tk.Label(g, text="⚠ 不填则按「新类型」处理，预测偏保守", bg=CARD,
-                 fg="#C0622A", font=(FONT_CJK, 9)).grid(
-            row=3, column=2, sticky="w")
+        self.med_var = tk.StringVar(value="MHB")
+        self.cfu_var = tk.StringVar(value=CFU_OPTS[3])
+        for i, (label, var, items, width) in enumerate([
+            ("菌株 / 编号搜索", self.strain_var, self._strain_opts, 42),
+            ("环化类型", self.type_var, ["（未提供）"] + self.cyc, 14),
+            ("培养基", self.med_var, MED_OPTS, 14),
+            ("接种量", self.cfu_var, CFU_OPTS, 19)]):
+            g.columnconfigure(i, weight=3 if not i else 1)
+            tk.Label(g, text=label, fg=INK2, bg=CARD, font=(FONT_CJK, 9)).grid(
+                row=0, column=i, sticky="w")
+            cb = ttk.Combobox(g, textvariable=var, width=width, values=items,
+                              state="normal" if not i else "readonly")
+            cb.grid(row=1, column=i, sticky="ew", padx=(0, 8), pady=3)
+            if i == 0:
+                self.strain_box = cb
+        self.species = tk.StringVar(value="全部物种")
+        species = sorted({" ".join(st.split()[:2]) for st in self.strains})
+        species_box = ttk.Combobox(g, textvariable=self.species, values=["全部物种"]+species,
+                                   state="readonly", width=26)
+        species_box.grid(row=0, column=0, sticky="e", padx=8)
+        def filter_species(event=None):
+            pool = [x for x in self._strain_opts if self.species.get()=="全部物种"
+                    or " ".join(x.split()[:2])==self.species.get()]
+            self.strain_var.set("")
+            self.strain_box.configure(values=pool)
+            self.strain_box.bind("<KeyRelease>", lambda e: self.strain_box.configure(
+                values=[x for x in pool if self.strain_var.get().lower() in x.lower()]))
+        saved = self.strain_var.get()
+        filter_species()
+        self.strain_var.set(saved)
+        species_box.bind("<<ComboboxSelected>>", filter_species)
+        self._mode(self.source.get())
+        bar = row(P)
+        self.run_btn = action(bar, "预览条件并预测", self._run)
+        self.rank_btn = action(bar, "按 MIC 排序 ↑", self._rank, "#24486C")
+        self.export_btn = ttk.Button(bar, text="导出结果", command=self._export)
+        self.copy_btn = ttk.Button(bar, text="复制表格", command=self._copy_table)
+        for btn in (self.copy_btn, self.export_btn):
+            btn.pack(side="right", padx=4)
+        self.info = tk.Label(bar, bg=BG, fg=INK2, anchor="w", font=(FONT_CJK, 9))
+        self.info.pack(side="left", fill="x", expand=True)
+        detail = tk.Frame(P, bg=CARD)
+        detail.pack(side="bottom", fill="x", padx=16, pady=(4, 12))
+        self.aux = tk.BooleanVar(value=False)
+        tk.Checkbutton(detail, text="显示定性辅助信息（不针对所选菌株）", variable=self.aux,
+                       command=self._detail, bg=CARD, fg=INK2).pack(anchor="w", padx=8)
+        self.dtxt = tk.Text(detail, height=3, bg=CARD, fg=INK, relief="flat",
+                            font=(FONT_CJK, 9), wrap="word", state="disabled")
+        scroll = ttk.Scrollbar(detail, orient="vertical", command=self.dtxt.yview)
+        scroll.pack(side="right",fill="y")
+        self.dtxt.configure(yscrollcommand=scroll.set)
+        self.dtxt.pack(fill="x", padx=12, pady=(0, 5))
+        self.cols = ["组内排名","ID","定量_uM","定量区间","信赖等级","Strain",
+                     "CyclizationType","Medium","cfuGroup","状态"]
+        self.tree = self._grid(P, self.cols, [72,112,110,145,76,235,85,80,70,115])
+        self.tree.bind("<<TreeviewSelect>>", self._detail)
+        self._reset_results()
+        def changed(*args):
+            if self.state.get("raw") is not None:
+                self._reset_results()
+        for var in (self.strain_var,self.type_var,self.med_var,self.cfu_var):
+            var.trace_add("write", changed)
+        def edited(event):
+            if self.p_txt.edit_modified():
+                self.p_txt.edit_modified(False)
+                changed()
+        self.p_txt.bind("<<Modified>>",edited)
 
-        # ④ 执行
-        bar = tk.Frame(P, bg=BG)
-        bar.pack(fill="x", padx=16, pady=(6, 2))
-        self.run_btn = ttk.Button(bar, text="开始预测", command=self._run)
-        self.run_btn.pack(side="left")
-        self.rank_btn = ttk.Button(bar, text="排序指导", command=self._rank,
-                                   state="disabled")
-        self.rank_btn.pack(side="left", padx=(8, 0))
-        self.export_btn = ttk.Button(bar, text="导出结果", width=10,
-                                     command=self._export, state="disabled")
-        self.export_btn.pack(side="left", padx=(8, 0))
-        self.copy_btn = ttk.Button(bar, text="复制表格", width=10,
-                                   command=self._copy_table, state="disabled")
-        self.copy_btn.pack(side="left", padx=(6, 0))
-        self.info = tk.Label(bar, text="就绪", bg=BG, fg=INK2,
-                             font=(FONT_CJK, 10))
-        self.info.pack(side="left", padx=12)
+    def _grid(self, parent, cols, widths):
+        ttk = self.ttk
+        f = self.tk.Frame(parent, bg=CARD)
+        f.pack(fill="both", expand=True, padx=16)
+        f.columnconfigure(0, weight=1)
+        f.rowconfigure(0, weight=1)
+        t = ttk.Treeview(f, columns=cols, show="headings", style="Mic.Treeview",
+                         selectmode="browse", height=4)
+        labels = {"定量_uM":"MIC (µM)", "定量区间":"90% 预测区间", "Strain":"菌株",
+                  "CyclizationType":"环化类型", "Medium":"培养基", "cfuGroup":"接种组"}
+        for c, width in zip(cols, widths):
+            t.heading(c, text=labels.get(c,c))
+            t.column(c, width=width, minwidth=width, anchor="w")
+        t.tag_configure("odd", background="#F2F7FA")
+        t.grid(row=0, column=0, sticky="nsew")
+        for axis, orient, r, c in [("x","horizontal",1,0),("y","vertical",0,1)]:
+            sb = ttk.Scrollbar(f, orient=orient, command=getattr(t, axis+"view"))
+            sb.grid(row=r, column=c, sticky="nsew")
+            t.configure(**{axis+"scrollcommand": sb.set})
+        return t
 
-        # 排序指导结论条（默认不显示，点「排序指导」后出现）
-        self._bar = bar
-        self.rank_tip = tk.Label(bar.master, text="", bg="#F3F8FF", fg="#1B4F86",
-                                 font=(FONT_CJK, 9), justify="left",
-                                 anchor="w", wraplength=1160,
-                                 padx=10, pady=6)
+    def _mode(self, name):
+        self.source.set(name)
+        if hasattr(self, "tree") and self.state.get("raw") is not None:
+            self._reset_results()
+        for b in self.tabs:
+            on = b["text"] == name
+            b.configure(bg="#106C70" if on else "#E6EFF4", fg="white" if on else INK)
+        if name.startswith("统一"):
+            self.controls.pack(fill="x", padx=16, pady=(0, 9))
+            self.hint.config(text="每行 ID,SMILES[,Seq]  ·  整批使用下方条件，覆盖文件条件")
+        else:
+            self.controls.pack_forget()
+            self.hint.config(text="首行保留表头  ·  逐行读取，空值不使用窗口默认值")
 
-        # 明细面板（底部固定高度 + 滚动条，先占位再让结果卡扩张）
-        dt = tk.Frame(P, bg=BG, height=118)
-        dt.pack(side="bottom", fill="x", padx=16, pady=(0, 10))
-        dt.pack_propagate(False)
-        self.dtxt = tk.Text(dt, wrap="word", font=("Consolas", 9),
-                            bg="#FBFDFF", fg=INK, bd=1, relief="solid",
-                            padx=6, pady=4)
-        dsb = tk.Scrollbar(dt, orient="vertical", command=self.dtxt.yview)
-        self.dtxt.configure(yscrollcommand=dsb.set)
-        dsb.pack(side="right", fill="y")
-        self.dtxt.pack(side="left", fill="both", expand=True)
-        self.dtxt.insert("1.0", "（点选上方一行查看两个通道的完整依据）")
-        self.dtxt.config(state="disabled")
-
-        # 结果
-        wrap4, card4 = self._card(P, "④ 结果")
-        wrap4.pack(fill="both", expand=True, padx=16, pady=(2, 10))
-        cols = ["优先级", "建议", "ID", "定量_uM", "定量区间", "信赖等级",
-                "定性_总抗菌", "定性_抗细菌", "定性_抗革兰阳性", "定性_抗革兰阴性",
-                "定性_抗真菌", "判定"]
-        W = {"优先级": 52, "建议": 66, "ID": 50, "定量_uM": 70, "定量区间": 100,
-             "信赖等级": 55, "定性_总抗菌": 66, "定性_抗细菌": 66,
-             "定性_抗革兰阳性": 76, "定性_抗革兰阴性": 76, "定性_抗真菌": 62,
-             "判定": 210}
-        tree = ttk.Treeview(card4, columns=cols, show="headings", height=3)
-        for c in cols:
-            tree.heading(c, text=c)
-            tree.column(c, width=W.get(c, 80), anchor="w")
-        tree.pack(fill="both", expand=True, side="left", padx=(10, 0),
-                  pady=(0, 8))
-        sb = ttk.Scrollbar(card4, orient="vertical", command=tree.yview)
-        sb.pack(side="right", fill="y", padx=(0, 10), pady=(0, 8))
-        tree.configure(yscrollcommand=sb.set)
-        self.tree, self.cols = tree, cols
-        tree.bind("<<TreeviewSelect>>", self._detail)
-
-        self.p_txt = txt
+    def _reset_results(self):
+        self.state.update(raw=None, ranked=None, rows=None, result=None)
+        self.tree.delete(*self.tree.get_children())
+        for b in (self.rank_btn, self.export_btn, self.copy_btn):
+            b.config(state="disabled")
+        self.rank_btn.config(text="按 MIC 排序 ↑")
+        self.info.config(text="就绪  ·  预测前可逐行核对条件")
+        self._detail()
 
     def _clear_predict(self):
-        self.p_txt.delete("1.0", "end")
-        self.strain_var.set(getattr(self, "_strain_raw", {}).get(
-            "Escherichia coli K-12", "Escherichia coli K-12"))
-        self.cfu_var.set(CFU_OPTS[3])
-        self.med_var.set("MHB")
-        self.type_var.set("（未提供）")
-        for i in self.tree.get_children():
-            self.tree.delete(i)
-        self.state["rows"] = None
-        self.state["result"] = None
-        self.state["raw"] = None
-        self.state["ranked"] = None
-        try:
-            self.rank_btn.config(state="disabled", text="排序指导")
-            self.export_btn.config(state="disabled")
-            self.copy_btn.config(state="disabled")
-            self.rank_tip.pack_forget()
-        except Exception:
-            pass
-        self.dtxt.config(state="normal")
-        self.dtxt.delete("1.0", "end")
-        self.dtxt.insert("1.0", "（点选上方一行查看两个通道的完整依据）")
-        self.dtxt.config(state="disabled")
-        self.info.config(text="已清空")
+        if self.state["busy"]:
+            return
+        self.p_txt.delete("1.0","end")
+        self._reset_results()
 
-    def _import(self, widget):
+    def _import(self):
         from tkinter import filedialog, messagebox
-        import cpamp_tool as T
-        f = filedialog.askopenfilename(
-            filetypes=[("CSV/Excel", "*.csv *.xlsx *.xls"), ("全部", "*.*")])
-        if not f:
+        if self.state["busy"]:
+            return
+        path = filedialog.askopenfilename(filetypes=[("CSV / Excel", "*.csv *.tsv *.xlsx *.xls")])
+        if not path:
             return
         try:
-            df = T._read_table(f)
-        except Exception as e:
-            messagebox.showerror("读取失败", str(e))
+            data = read_rows(path)
+        except Exception as exc:
+            messagebox.showerror("读取失败", str(exc))
             return
-        cs = T._col(df, ["smiles", "结构", "分子"])
-        ci = T._col(df, ["id", "序号", "编号", "name"])
-        if cs is None:
-            messagebox.showerror("缺少 SMILES 列",
-                                 f"检测到：{list(df.columns)}")
-            return
-        lines = []
-        for i, r in df.iterrows():
-            rid = str(r[ci]) if ci else f"P{i+1}"
-            lines.append(f"{rid},{r[cs]}")
-        widget.delete("1.0", "end")
-        widget.insert("1.0", "\n".join(lines))
-        self.info.config(text=f"已载入 {len(lines)} 条")
+        self._clear_predict()
+        self.p_txt.insert("1.0", data.to_csv(index=False, sep="\t", lineterminator="\n"))
+        self._mode("使用文件中的条件" if any(c in data for c in FIELDS) else "统一指定预测条件")
+        self.info.config(text=f"已载入 {len(data)} 条  ·  {self.source.get()}")
 
-    def _parse(self):
-        rows = []
-        for ln in self.p_txt.get("1.0", "end").strip().splitlines():
-            ln = ln.strip()
-            if not ln or ln.startswith("#"):
-                continue
-            p = [x.strip() for x in
-                 (ln.split("\t") if "\t" in ln else ln.split(","))]
-            if len(p) == 1:
-                rows.append({"ID": f"P{len(rows)+1}", "SMILES": p[0]})
-            elif len(p) == 2:
-                rows.append({"ID": p[0], "SMILES": p[1]})
-            else:
-                rows.append({"ID": p[0], "SMILES": p[1], "Seq": p[2]})
-        return pd.DataFrame(rows)
+    def _input_frame(self):
+        common = None
+        if self.source.get().startswith("统一"):
+            sv = self.strain_var.get().strip()
+            common = dict(Strain=self._strain_labels.get(sv, sv),
+                          CyclizationType=self.type_var.get().replace("（未提供）",""),
+                          Medium=self.med_var.get().replace("（未提供）",""),
+                          cfuGroup=CFU_VAL[self.cfu_var.get()])
+            if common["cfuGroup"] is None:
+                common["cfuGroup"] = ""
+        return prepare(self.p_txt.get("1.0","end-1c"), common, self.strains, self.cyc)
 
     def _run(self):
         from tkinter import messagebox
         if self.state["busy"]:
             return
-        df = self._parse()
-        if df.empty:
-            messagebox.showwarning("提示", "没有可解析的数据")
-            return
-        d = df.copy()
-        _sv = self.strain_var.get().strip()
-        d["Strain"] = self._strain_labels.get(_sv, _sv)
-        c = CFU_VAL.get(self.cfu_var.get())
-        if c is not None:
-            d["cfuGroup"] = c
-        if self.med_var.get() != MED_OPTS[0]:
-            d["Medium"] = self.med_var.get()
-        if self.type_var.get() != "（未提供）":
-            d["CyclizationType"] = self.type_var.get()
-        self.run_btn.config(state="disabled")
-        self.rank_btn.config(state="disabled", text="排序指导")
         try:
-            self.rank_tip.pack_forget()
-        except Exception:
-            pass
-        self.info.config(text=f"预测中…（{len(d)} 条）")
-        self.state["busy"] = True
+            d = self._input_frame()
+        except Exception as exc:
+            messagebox.showerror("请检查输入", str(exc))
+            return
+        tk = self.tk
+        w = tk.Toplevel(self.root, bg=BG)
+        w.title("核对实际预测条件")
+        w.transient(self.root)
+        w.geometry(f"{min(1100,self.root.winfo_width())}x460")
+        mode, model = self.source.get(), self.state["model"]
+        tk.Label(w, text=f"{mode}    /    {len(d)} 条    /    {Path(model).name}",
+                 bg=BG, fg=INK, font=(FONT_CJK, 12, "bold")).pack(anchor="w", padx=16, pady=12)
+        note = ("整批覆盖文件内的四项条件" if mode.startswith("统一") else "逐行使用文件条件，缺失项保留为空")
+        note += "   ·   — 表示未提供   ·   接种组 0–4 从低到高"
+        if (d.Strain == "").any():
+            note += "   ·   缺菌株行无 MIC"
+        tk.Label(w, text=note, bg=BG, fg="#96531C").pack(anchor="w", padx=16, pady=(0,8))
+        cols = ["ID"] + FIELDS + ["核对","SMILES"]
+        table = self._grid(w, cols, [100,245,105,85,75,190,220])
+        for i, r in d.iterrows():
+            flags = []
+            if r.Strain not in self.strains:
+                flags.append("未收录菌株" if r.Strain else "无菌株")
+            if r.CyclizationType not in self.cyc:
+                flags.append("环化未收录" if r.CyclizationType else "无环化标签")
+            values = [display(r[c]) for c in cols[:-2]] + [" / ".join(flags), r.SMILES]
+            table.insert("", "end", values=values, tags=("odd",) if i%2 else ())
+        def start():
+            w.destroy()
+            self._start(d, model, mode)
+        self.ttk.Button(w, text="确认并开始预测", command=start).pack(side="right", padx=16,pady=12)
+        self.ttk.Button(w, text="返回修改", command=w.destroy).pack(side="right")
+        w.grab_set()
 
+    def _start(self, d, model, mode):
+        from tkinter import messagebox
+        self._reset_results()
+        self.state["busy"] = True
+        self.run_btn.config(state="disabled")
+        self.model_box.config(state="disabled")
+        self.learn_btn.config(state="disabled")
+        self.p_txt.config(state="disabled")
+        for b in self.tabs:
+            b.config(state="disabled")
+        controls = [(w, w.cget("state")) for w in self.controls.winfo_children()
+                    if w.winfo_class()=="TCombobox"]
+        for w, _ in controls:
+            w.config(state="disabled")
+        self.info.config(text=f"正在预测 {len(d)} 条…")
+        def finish(result, error):
+            self.state["busy"] = False
+            self.model_box.config(state="readonly")
+            self.learn_btn.config(state="normal")
+            self.p_txt.config(state="normal")
+            for b in self.tabs:
+                b.config(state="normal")
+            for w, state in controls:
+                w.config(state=state)
+            self.run_btn.config(state="normal")
+            if error:
+                self.info.config(text="预测失败")
+                messagebox.showerror("预测失败", error)
+                return
+            self.state["raw"] = result
+            self._fill(result)
         def work():
             try:
-                from cpamp_predict_v2 import predict, to_compact
-                r = predict(d, use_esm=True, calibrate=True, verbose=False,
-                            bundle=self.state["model"])
-                c2 = to_compact(r)
-                self.state["result"] = r
-                self.state["raw"] = r
-                self.state["ranked"] = None
-                self.state["rows"] = r
-                self.root.after(0, lambda: self._fill(c2))
+                from cpamp_predict_v2 import predict
+                result = predict(d, use_esm=True, calibrate=True, verbose=False, bundle=model)
+                result["预测模型"] = Path(model).name
+                result["条件来源"] = mode
+                if "定量_uM" not in result:
+                    result["定量_uM"] = float("nan")
+                result.rename(columns={"判定":"定性辅助_判定","判定类型":"定性辅助_判定类型"},inplace=True)
+                lead = ["ID", "定量_uM", "定量_uM_low90", "定量_uM_high90", "信赖等级",
+                        "状态"] + FIELDS + ["预测模型","条件来源"]
+                result = result[[c for c in lead if c in result] + [c for c in result if c not in lead]]
+                self.root.after(0, finish, result, None)
             except Exception:
-                tb = traceback.format_exc()[-700:]
-                self.root.after(0, lambda: messagebox.showerror(
-                    "预测失败", tb))
-            finally:
-                self.state["busy"] = False
-                self.root.after(0, lambda: (
-                    self.run_btn.config(state="normal"),
-                    self.info.config(text="完成")))
+                self.root.after(0, finish, None, traceback.format_exc()[-800:])
         threading.Thread(target=work, daemon=True).start()
 
-    def _fill(self, c2):
-        for i in self.tree.get_children():
-            self.tree.delete(i)
-        for i, (_, row) in enumerate(c2.iterrows()):
-            vals = []
-            for c in self.cols:
-                v = row.get(c, "")
-                if isinstance(v, float) and pd.notna(v):
-                    v = f"{v:.3g}"
-                vals.append("" if (isinstance(v, float) and pd.isna(v)) else v)
-            self.tree.insert("", "end", iid=str(i), values=vals)
-        self.info.config(text=f"完成 {len(c2)} 条")
-        self.rank_btn.config(state="normal")
-        try:
-            self.export_btn.config(state="normal")
-            self.copy_btn.config(state="normal")
-        except Exception:
-            pass
+    def _fill(self, result):
+        self.state.update(result=result, rows=result)
+        self.tree.delete(*self.tree.get_children())
+        for i, r in result.iterrows():
+            vals = {c: display(r.get(c)) for c in self.cols}
+            if pd.notna(r["定量_uM"]):
+                vals["定量_uM"] = f"{r['定量_uM']:.5g}"
+                vals["定量区间"] = f"{r['定量_uM_low90']:.3g} – {r['定量_uM_high90']:.3g}"
+            elif vals["状态"] == "成功":
+                vals["状态"] = "缺菌株，无 MIC"
+            self.tree.insert("", "end", iid=str(i), values=[vals[c] for c in self.cols],
+                             tags=("odd",) if i%2 else ())
+        n = result["定量_uM"].notna().sum()
+        label = "组内升序" if "组内排名" in result else "输入顺序"
+        self.info.config(text=f"{label}   ·   MIC {n}/{len(result)}   ·   {result['预测模型'].iloc[0]}")
+        self.rank_btn.config(state="normal" if n else "disabled",
+                             text="恢复输入顺序" if "组内排名" in result else "按 MIC 排序 ↑")
+        self.export_btn.config(state="normal")
+        self.copy_btn.config(state="normal")
+        self.tree.selection_set("0")
+        self.tree.yview_moveto(0)
 
     def _rank(self):
-        """按预测活性排序，给出合成优先级与富集证据（论文前瞻口径）。"""
-        from tkinter import messagebox
-        from cpamp_predict_v2 import to_compact
-        from rank_guide import (rank_by_activity, to_ranked_compact,
-                                guidance_text, TIER_TOP)
-
-        if self.state.get("result") is None:
-            messagebox.showinfo("提示", "请先点「开始预测」")
-            return
-        try:
-            base = self.state.get("raw")
-            if base is None:
-                base = self.state["result"]
-            ranked, summary = rank_by_activity(base, top=0.10)
+        if "组内排名" in self.state["result"]:
+            self._fill(self.state["raw"])
+        else:
+            ranked = ranked_table(self.state["raw"])
             self.state["ranked"] = ranked
-            self.state["result"] = ranked
-            self.state["rows"] = ranked          # 与表格行序保持一致
-            self._fill(to_ranked_compact(ranked, to_compact))
+            self._fill(ranked)
 
-            n, k = summary["n"], summary["k_top"]
-            if summary["mode"] == "none":
-                self.rank_tip.config(
-                    text="  " + guidance_text(summary, compact=True))
-                self.rank_tip.pack(fill="x", padx=16, pady=(0, 6),
-                                   after=getattr(self, "_bar", None))
-                self.rank_btn.config(text="已按活性排序")
-                self.info.config(text="无法排序：缺定量与定性")
-                return
-            if summary["mode"] == "qual":
-                tag = "（未提供菌株，已退化为按定性概率排序）"
-            elif summary["n_no_quant"]:
-                tag = f"（其中 {summary['n_no_quant']} 条无定量值，已排在末尾）"
-            else:
-                tag = ""
-            self.rank_tip.config(
-                text=f"  排序完成：{n} 条中前 10%（{k} 条）标为「{TIER_TOP}」{tag}\n"
-                     f"  " + guidance_text(summary, compact=True))
-            self.rank_tip.pack(fill="x", padx=16, pady=(0, 6),
-                               after=getattr(self, "_bar", None))
-            self.rank_btn.config(text="已按活性排序")
-            self.info.config(text=f"已排序 · 优先 {k}/{n}")
-        except Exception:
-            messagebox.showerror("排序失败", traceback.format_exc()[-700:])
-
-
-    # ── 导出与复制 ────────────────────────────────────────────
     @staticmethod
     def _clean_frame(df):
-        """NaN 写成空、浮点保留 4 位，便于在 Excel 里直接看。"""
-        out = df.copy()
-        for c in out.columns:
-            if pd.api.types.is_float_dtype(out[c]):
-                out[c] = pd.to_numeric(out[c], errors="coerce").round(4)
-        return out.where(pd.notna(out), None)
+        """Excel 空值写为空单元格，保留原始数值精度。"""
+        return df.astype(object).where(df.notna(), None)
 
     def _save_xlsx(self, path, raw, ranked):
         from openpyxl import Workbook
@@ -878,6 +852,10 @@ class App:
                                          index=False, header=True):
                 ws2.append(row)
         for sh in wb.worksheets:
+            for row in sh:
+                for cell in row:
+                    if cell.data_type == "f":
+                        cell.data_type = "s"
             sh.freeze_panes = "A2"
             for col in sh.columns:
                 w = max((len(str(c.value)) if c.value is not None else 0)
@@ -919,12 +897,12 @@ class App:
             if ranked is None:
                 body = (f"{p.name}\n\n当前只有「默认顺序」工作表"
                         f"（{len(raw)} 条）。\n如需排序后顺序，"
-                        "请先点「排序指导」再导出。")
+                        "请先点「按 MIC 排序」再导出。")
             else:
                 body = (f"{p.name}\n\n工作簿含两个工作表：\n"
                         f"· 默认顺序：{len(raw)} 条（预测时的原始顺序）\n"
-                        f"· 排序后顺序：{len(ranked)} 条（按预测活性升序，"
-                        "含「优先级」「建议」）")
+                        f"· 排序后顺序：{len(ranked)} 条（按相同条件下的 MIC 升序，"
+                        "含「组内排名」）")
             self.info.config(text="已导出 Excel")
             messagebox.showinfo("导出完成", body)
         except PermissionError:
@@ -949,28 +927,23 @@ class App:
 
     def _detail(self, _e=None):
         sel = self.tree.selection()
-        if not sel or self.state["rows"] is None:
-            return
-        r = self.state["rows"].iloc[int(sel[0])]
-        L = ["【定量通道】",
-             f"  MIC = {r.get('定量_uM', float('nan')):.3g} µM"
-             f"   90% 区间 [{r.get('定量_uM_low90', float('nan')):.3g},"
-             f" {r.get('定量_uM_high90', float('nan')):.3g}]"
-             f"   σ = {r.get('σ_log10', float('nan')):.3f}",
-             f"  信赖等级：{r.get('信赖等级','')}  依据：{r.get('说明','')}", "",
-             "【定性通道】目标 / 概率 / 校准阳性率（Wilson 95%）/ 可靠度"]
-        for nm in ("总抗菌(H2)", "抗细菌", "抗革兰阳性", "抗革兰阴性", "抗真菌"):
-            p_ = r.get(f"定性_{nm}", None)
-            if p_ is None or (isinstance(p_, float) and pd.isna(p_)):
-                continue
-            L.append(f"  {nm:10s} p={p_:.3f}   "
-                     f"{r.get(f'定性_{nm}_校准','')}   "
-                     f"{r.get(f'定性_{nm}_可靠度','')}")
-        L += ["", f"  判定：{r.get('判定','')}", "",
-              f"  口径：{r.get('区间说明','')}"]
+        lines = ["选择结果查看依据。排名仅在菌株、环化、培养基和接种组相同的记录内比较。"]
+        if sel and self.state["rows"] is not None:
+            r = self.state["rows"].iloc[int(sel[0])]
+            lines = [f"{r['ID']}   ·   {r['条件来源']}   ·   {r['预测模型']}   ·   {r['状态']}",
+                     f"菌株：{display(r.Strain)}   ·   环化：{display(r.CyclizationType)}   ·   培养基：{display(r.Medium)}   ·   接种组：{display(r.cfuGroup)}",
+                     display(r.get("说明"))]
+            if self.aux.get():
+                for name in ("总抗菌","抗细菌","抗革兰阳性","抗革兰阴性","抗真菌"):
+                    key = "定性_" + name
+                    if pd.notna(r.get(key)):
+                        lines.append(f"{name}    概率 {r[key]:.3f}    校准阳性率 {r.get(key+'_校准','—')}    {r.get(key+'_可靠度','')}")
+                if len(lines) == 3:
+                    lines.append("没有可用的定性结果")
+        self.dtxt.config(height=min(8, max(3, (self.root.winfo_height()-545)//23)) if self.aux.get() else 3)
         self.dtxt.config(state="normal")
         self.dtxt.delete("1.0", "end")
-        self.dtxt.insert("1.0", "\n".join(L))
+        self.dtxt.insert("1.0", "\n".join(lines))
         self.dtxt.config(state="disabled")
 
     # ══════════════════ 标注学习页 ══════════════════
@@ -1056,6 +1029,7 @@ class App:
             messagebox.showwarning("提示", "请先选择标注文件")
             return
         self.learn_btn.config(state="disabled")
+        self.run_btn.config(state="disabled")
         self.learn_log.delete("1.0", "end")
         self.learn_info.config(text="重训中，请勿关闭窗口…")
 
@@ -1072,6 +1046,7 @@ class App:
                 T.cmd_finetune(type("A", (), {
                     "labels": f, "out": str(out), "base": None})())
                 dt = time.time() - t0
+                self.root.after(0, self._reset_results)
                 self.state["model"] = out
                 remember_bundle(out)
                 self.root.after(0, self._refresh_model_box)
@@ -1090,8 +1065,8 @@ class App:
                     log("失败：\n" + tb),
                     self.learn_info.config(text="失败")))
             finally:
-                self.root.after(0, lambda: self.learn_btn.config(
-                    state="normal"))
+                self.root.after(0, lambda: self.learn_btn.config(state="normal"))
+                self.root.after(0, lambda: self.run_btn.config(state="normal"))
         threading.Thread(target=work, daemon=True).start()
 
     # ══════════════════ 诊断页 ══════════════════

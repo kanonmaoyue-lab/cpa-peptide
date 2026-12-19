@@ -13,10 +13,16 @@
 | `check` | 用已有实测数据诊断模型偏差 | 秒级 |
 | `finetune` | 把标注并入训练集**重训**，生成专属模型 | 3–8 分钟 |
 
-图形界面（`start.bat`）提供同样的四项功能：预测页多一个「**排序指导**」按钮，
-点一下即按预测活性重排表格并给出优先级分档与可信度说明。
+## v1.2.0 快速使用
 
----
+在 [Release](https://github.com/kanonmaoyue-lab/cpa-peptide/releases/tag/v1.2.0) 下载 **CPA-Peptide-v1.2.0-OPA.zip** 并解压。完整包已包含基础模型、OPA 重训模型和所需的 LFS 数据。依照第 4 节安装依赖，Windows 双击 `start.bat`，Linux/macOS 用 `.venv/bin/python cpamp_gui.py`。仅加载来自可信来源且校验通过的模型文件。
+
+GitHub 自动生成的 Source code 和普通克隆不内置 OPA 重训权重。使用 Git LFS 克隆时，可另取 Release 的 `finetuned_bundle.pkl` 放入 `models/` 后在窗口顶部选中。完整包默认使用这份权重，可切回 `final_bundle.pkl`。
+
+- **统一指定预测条件**　粘贴每行 `ID,SMILES[,Seq]` 或导入表格。选择具体菌株、环化类型、培养基和接种组，整批使用同一组条件。若文件自带条件，这四列会被窗口选择覆盖。
+- **使用文件中的条件**　导入带表头的 CSV、TSV 或 Excel。识别 `ID,SMILES,Seq,Strain,CyclizationType,Medium,cfuGroup`。至少提供一列条件，接种组使用 0–4 编码。缺失项留空，缺少菌株时无 MIC。可用 `examples/demo.csv` 试用。
+- **核对并预测**　导入时根据表头自动选择模式，可手动切换。在预览中逐行检查条件，尤其注意未收录菌株。主表显示 MIC、90% 预测区间和信赖等级。选中一行可查看依据并展开定性辅助信息。
+- **组内排名**　按相同四项条件分别排序，MIC 相同则并列，缺失不排名。再次点击恢复输入顺序。命令行 rank 沿用旧版排序协议。详见[变更与论文对照](docs/v1.2.0.md)。
 
 ## 2 性能
 
@@ -71,11 +77,11 @@
 结果表格上方有两个按钮：
 
 - **导出结果**：保存为 Excel 工作簿，含两个工作表——`默认顺序`（预测时的原始顺序）与
-  `排序后顺序`（按预测活性升序，带「优先级」「建议」）；若另存为 CSV，则写成
+  `排序后顺序`（按条件分组，带「组内排名」）；若另存为 CSV，则写成
   `<名称>.csv` 与 `<名称>_排序后.csv` 两个文件
 - **复制表格**：把当前表格按制表符复制到剪贴板，可直接粘进 Excel
 
-未点「排序指导」时只有默认顺序；点过之后导出即可同时得到两种顺序。
+未点「按 MIC 排序」时只有默认顺序；点过之后导出即可同时得到两种顺序。
 
 ### 2.2 排序与富集（真实部署口径）
 
@@ -169,7 +175,7 @@ ESM 序列分支为可选项（`torch` + `transformers`）。不装则自动回�
 
 ---
 
-## 5 快速开始
+## 5 命令行快速开始
 
 **预测**
 
@@ -289,7 +295,7 @@ LightGBM 超参：600 棵树、63 叶、学习率 0.05、最小叶样本 15、�
 
 ```
 cpamp_tool.py                命令行入口（predict / rank / check / finetune）
-rank_guide.py                排序指导：优先级分档 + 富集证据话术（CLI 与 GUI 共用）
+rank_guide.py                排序指导：优先级分档 + 富集证据话术（命令行）
 cpamp_gui.py                 图形界面
 start.bat / start.sh         一键启动
 requirements.txt             依赖
@@ -308,7 +314,7 @@ data/
   train_features.npz         训练特征（微调必需）
   train_table.csv            训练表（14 453 行）
   strains.csv                155 株清单
-  cyc_types.csv              18 种环化类型
+  cyc_types.csv              19 种可选标签（含 OPA）
 
 datasets/DBAASP_full/
   quant_dataset.pkl          特征器依赖的列定义
