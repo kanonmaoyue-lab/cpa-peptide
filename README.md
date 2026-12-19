@@ -15,9 +15,8 @@
 
 ## v1.2.0 快速使用
 
-在 [Release](https://github.com/kanonmaoyue-lab/cpa-peptide/releases/tag/v1.2.0) 下载 **CPA-Peptide-v1.2.0-OPA.zip** 并解压。完整包已包含基础模型、OPA 重训模型和所需的 LFS 数据。依照第 4 节安装依赖，Windows 双击 `start.bat`，Linux/macOS 用 `.venv/bin/python cpamp_gui.py`。仅加载来自可信来源且校验通过的模型文件。
+在 [Release](https://github.com/kanonmaoyue-lab/cpa-peptide/releases/tag/v1.2.0) 下载 **CPA-Peptide-v1.2.0-OPA.zip** 并解压。依照第 4 节安装依赖，Windows 双击 `start.bat`，Linux/macOS 用 `.venv/bin/python cpamp_gui.py`。仅加载来自可信来源且校验通过的模型文件。
 
-GitHub 自动生成的 Source code 和普通克隆不内置 OPA 重训权重。使用 Git LFS 克隆时，可另取 Release 的 `finetuned_bundle.pkl` 放入 `models/` 后在窗口顶部选中。完整包默认使用这份权重，可切回 `final_bundle.pkl`。
 
 - **统一指定预测条件**　粘贴每行 `ID,SMILES[,Seq]` 或导入表格。选择具体菌株、环化类型、培养基和接种组，整批使用同一组条件。若文件自带条件，这四列会被窗口选择覆盖。
 - **使用文件中的条件**　导入带表头的 CSV、TSV 或 Excel。识别 `ID,SMILES,Seq,Strain,CyclizationType,Medium,cfuGroup`。至少提供一列条件，接种组使用 0–4 编码。缺失项留空，缺少菌株时无 MIC。可用 `examples/demo.csv` 试用。
@@ -50,9 +49,6 @@ GitHub 自动生成的 Source code 和普通克隆不内置 OPA 重训权重。�
 | 留一文献 | 0.4629 |
 | 前瞻时间切分 | **0.3201**（最接近真实部署）|
 
-跨菌株外部口径为 0.6339。文献中 tsAMP 报告 strain-specific MIC 的 R² = 0.634
-（10 个物种/株），两者**数据集、划分方式与指标定义均不同**，
-只能作量级参照，不宜直接比较大小。
 
 ### 2.1 预测区间的校准
 
@@ -65,12 +61,6 @@ GitHub 自动生成的 Source code 和普通克隆不内置 OPA 重训权重。�
 | 未见成环 | 14 151 | 0.916 | 2.96 |
 | 前瞻时间切分 | 7 919 | **0.900** | **2.42** |
 
-四个协议均与名义 90% 接近。但残差在三个插值/外推协议上显著重尾
-（峰度 1.56–2.89），50% 与 95% 两档因此偏离（50% 实际 0.54–0.61，95% 实际 0.936）。
-**工具只承诺 90% 一档区间**，不对 50%/95% 作校准声明。
-
-前瞻口径下 90% 区间宽度为 2.42 log（约 264 倍跨度），
-这是跨时间外推的真实不确定性，比单看点值更有参考价值。
 
 **导出结果（界面）**
 
