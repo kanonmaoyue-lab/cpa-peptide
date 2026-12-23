@@ -15,7 +15,7 @@ CPA-Peptide 是用于环肽抗菌活性预测的双通道工具，提供 MIC 定
 
 ## v1.2.0 快速使用
 
-在 [Release](https://github.com/kanonmaoyue-lab/cpa-peptide/releases/tag/v1.2.0) 下载 **CPA-Peptide-v1.2.0-OPA.zip** 并解压。依照第 4 节安装依赖，Windows 双击 `start.bat`，Linux/macOS 用 `.venv/bin/python cpamp_gui.py`。发布包内含基础模型和所需 Git LFS 文件；下载后可使用 SHA256SUMS.txt 校验。
+在 [Release](https://github.com/kanonmaoyue-lab/cpa-peptide/releases/tag/v1.2.0) 下载 **CPA-Peptide-v1.2.0.zip** 并解压。依照第 4 节安装依赖，Windows 双击 `start.bat`，Linux/macOS 用 `.venv/bin/python cpamp_gui.py`。发布包内含基础模型和所需 Git LFS 文件；下载后可使用 SHA256SUMS.txt 校验。
 
 - **统一指定预测条件**　粘贴每行 `ID,SMILES[,Seq]` 或导入表格。选择具体菌株、环化类型、培养基和接种组，整批使用同一组条件。若文件自带条件，这四列会被窗口选择覆盖。
 - **使用文件中的条件**　导入带表头的 CSV、TSV 或 Excel。识别 `ID,SMILES,Seq,Strain,CyclizationType,Medium,cfuGroup`。至少提供一列条件，接种组使用 0–4 编码。缺失项留空，缺少菌株时无 MIC。可用 `examples/demo.csv` 试用。
